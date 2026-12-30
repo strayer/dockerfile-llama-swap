@@ -26,7 +26,7 @@ ARG CMAKE_CUDA_ARCHITECTURES="86"
 
 # ── Builder base ───────────────────────────────────────────────────────────────
 
-FROM nvidia/cuda:12.9.2-devel-ubuntu24.04 AS builder-base
+FROM nvidia/cuda:13.5.1-devel-ubuntu24.04 AS builder-base
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV CCACHE_DIR=/ccache
@@ -155,7 +155,7 @@ RUN --mount=type=cache,id=whisperlive-uv,target=/root/.cache/uv \
 
 # ── Runtime ────────────────────────────────────────────────────────────────────
 
-FROM nvidia/cuda:12.9.2-cudnn-runtime-ubuntu24.04 AS runtime
+FROM nvidia/cuda:13.5.1-cudnn-runtime-ubuntu24.04 AS runtime
 
 ARG LLAMA_VERSION
 ARG LS_VERSION
