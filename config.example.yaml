@@ -18,15 +18,46 @@ models:
     cmd: llama-server --port ${PORT} --model /models/your-model.gguf --ctx-size 4096
       --n-gpu-layers 99
 
+  # ── Speech transcription via CrispASR (ggml) ─────────────────────────────────
+  #
+  # OpenAI-compatible endpoint: POST /v1/audio/transcriptions with model set to
+  # the entry name below. The backend is detected from the GGUF metadata.
+  #
+  # Pre-download the models, e.g.:
+  #   hf download cstr/parakeet-tdt-0.6b-v3-GGUF parakeet-tdt-0.6b-v3-q8_0.gguf \
+  #     --local-dir /models
+  #   hf download cstr/cohere-transcribe-2.0-GGUF cohere-transcribe-2-q8_0.gguf \
+  #     --local-dir /models
+  # Smaller quantisations (q4_k, q5_0) and cohere-transcribe-2.0-nano-GGUF are
+  # available from the same author if VRAM is tight.
+  parakeet:
+    cmd: >-
+      crispasr --server --host 127.0.0.1 --port ${PORT}
+      -m /models/parakeet-tdt-0.6b-v3-q8_0.gguf
+    checkEndpoint: /health
+
+  # Cohere Transcribe 2 covers 14 languages plus auto-detection; pass
+  # `language` per request or change the -l default here to pin one.
+  cohere-transcribe-2:
+    cmd: >-
+      crispasr --server --host 127.0.0.1 --port ${PORT}
+      -m /models/cohere-transcribe-2-q8_0.gguf -l auto
+    checkEndpoint: /health
+
   # ── Speech transcription via WhisperLive (faster-whisper backend) ────────────
   #
   # Pre-download the model before starting the container, e.g.:
   #   huggingface-cli download Systran/faster-whisper-large-v3 \
   #     --local-dir /models/faster-whisper-large-v3
   # Set --device to cpu if no GPU is available.
+  #
+  # useModelName matters: WhisperLive resolves the request's `model` field
+  # itself and would download any name containing a slash (or a stock size
+  # such as large-v3) from Hugging Face. `whisper-1` maps to the local path.
   whisper:
     cmd: >-
       /opt/WhisperLive/.venv/bin/python /opt/WhisperLive/run_server.py --backend
       faster_whisper --faster_whisper_custom_model_path
       /models/faster-whisper-large-v3 --enable_rest --rest_port ${PORT}
     checkEndpoint: /openapi.json
+    useModelName: whisper-1

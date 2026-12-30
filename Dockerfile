@@ -1,27 +1,32 @@
 # llama-swap — amd64 / CUDA-only
 #
-# Bundles llama.cpp, WhisperLive (faster-whisper), and Parakeet (ONNX ASR),
-# all orchestrated by llama-swap.
+# Bundles llama.cpp, CrispASR (Parakeet, Cohere Transcribe, ... via ggml) and
+# WhisperLive (faster-whisper), all orchestrated by llama-swap.
 #
 # Build:
 #   docker buildx build -t llama-swap .
 #
-# Override CUDA architectures for your GPU (default covers most Turing/Ampere/Ada):
+# CUDA kernels are compiled only for the RTX 3060 Ti this image runs on
+# (Ampere, sm_86). Override for a different GPU generation:
 #   docker buildx build --build-arg CMAKE_CUDA_ARCHITECTURES="89" -t llama-swap .
+#
+# The base image stays on CUDA 12.x on purpose: the ctranslate2 wheels used by
+# WhisperLive load the CUDA 12 runtime (libcublas.so.12).
 
 # ── Version pins ───────────────────────────────────────────────────────────────
 # Renovate manages these via customManagers in renovate.json.
 # The COPY --from=ghcr.io/astral-sh/uv:* lines below are tracked by
 # Renovate's built-in dockerfile manager.
 
-ARG LLAMA_VERSION=b9245
-ARG LS_VERSION=v223
-ARG WHISPERLIVE_VERSION=v0.8.0
-ARG CMAKE_CUDA_ARCHITECTURES="60;61;75;86;89"
+ARG LLAMA_VERSION=v1.2.0
+ARG LS_VERSION=v287
+ARG CRISPASR_VERSION=v0.8.61
+ARG WHISPERLIVE_VERSION=v0.11.0
+ARG CMAKE_CUDA_ARCHITECTURES="86"
 
 # ── Builder base ───────────────────────────────────────────────────────────────
 
-FROM nvidia/cuda:12.9.1-devel-ubuntu24.04 AS builder-base
+FROM nvidia/cuda:12.9.2-devel-ubuntu24.04 AS builder-base
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV CCACHE_DIR=/ccache
@@ -66,6 +71,39 @@ RUN --mount=type=cache,id=ccache,target=/ccache \
   && cp /src/llama.cpp/build/bin/llama-server /install/bin/ \
   && cp /src/llama.cpp/build/bin/llama-cli /install/bin/
 
+# ── Build CrispASR ─────────────────────────────────────────────────────────────
+#
+# Built from source rather than taken from the upstream release tarballs so the
+# CUDA kernels cover the same GPU architectures as llama.cpp above.
+
+FROM builder-base AS crispasr-build
+
+ARG CRISPASR_VERSION
+ARG CMAKE_CUDA_ARCHITECTURES
+
+RUN git clone --depth 1 --branch "${CRISPASR_VERSION}" \
+  --recurse-submodules --shallow-submodules \
+  https://github.com/CrispStrobe/CrispASR.git /src/crispasr
+
+RUN --mount=type=cache,id=ccache,target=/ccache \
+  --mount=type=cache,id=crispasr-build,target=/src/crispasr/build \
+  rm -rf /src/crispasr/build/CMakeCache.txt /src/crispasr/build/CMakeFiles \
+  && cmake -S /src/crispasr -B /src/crispasr/build \
+  -DGGML_CUDA=ON \
+  -DGGML_NATIVE=OFF \
+  -DCMAKE_CUDA_ARCHITECTURES="${CMAKE_CUDA_ARCHITECTURES}" \
+  -DCMAKE_CUDA_FLAGS="-allow-unsupported-compiler" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DBUILD_SHARED_LIBS=OFF \
+  -DCRISPASR_BUILD_TESTS=OFF \
+  -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+  -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,/usr/local/cuda/lib64/stubs -lcuda" \
+  && cmake --build /src/crispasr/build --config Release -j"$(nproc)" \
+  --target crispasr-cli \
+  && mkdir -p /install/bin \
+  && cp /src/crispasr/build/bin/crispasr /install/bin/
+
 # ── Download llama-swap ────────────────────────────────────────────────────────
 
 FROM ubuntu:24.04 AS llama-swap-download
@@ -101,7 +139,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   git ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 
-COPY --from=ghcr.io/astral-sh/uv:0.11.8 /uv /usr/local/bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
 
 RUN uv python install 3.12
 
@@ -117,10 +155,11 @@ RUN --mount=type=cache,id=whisperlive-uv,target=/root/.cache/uv \
 
 # ── Runtime ────────────────────────────────────────────────────────────────────
 
-FROM nvidia/cuda:12.9.1-cudnn-runtime-ubuntu24.04 AS runtime
+FROM nvidia/cuda:12.9.2-cudnn-runtime-ubuntu24.04 AS runtime
 
 ARG LLAMA_VERSION
 ARG LS_VERSION
+ARG CRISPASR_VERSION
 ARG WHISPERLIVE_VERSION
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -143,6 +182,9 @@ COPY --from=builder-base /usr/local/cuda/lib64/stubs/libcuda.so \
 COPY --from=llama-build /install/bin/llama-server /usr/local/bin/
 COPY --from=llama-build /install/bin/llama-cli /usr/local/bin/
 
+# CrispASR binary
+COPY --from=crispasr-build /install/bin/crispasr /usr/local/bin/
+
 # llama-swap binary
 COPY --from=llama-swap-download /install/bin/llama-swap /usr/local/bin/
 COPY --from=llama-swap-download /install/llama-swap-version /tmp/
@@ -160,6 +202,7 @@ COPY config.example.yaml /etc/llama-swap/config/config.yaml
 
 RUN echo "llama.cpp: ${LLAMA_VERSION}" > /versions.txt \
   && echo "llama-swap: $(cat /tmp/llama-swap-version)" >> /versions.txt \
+  && echo "crispasr: ${CRISPASR_VERSION}" >> /versions.txt \
   && echo "whisperlive: ${WHISPERLIVE_VERSION}" >> /versions.txt \
   && echo "build_timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> /versions.txt
 

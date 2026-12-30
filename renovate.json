@@ -5,8 +5,8 @@
     {
       "customType": "regex",
       "fileMatch": ["^Dockerfile$"],
-      "matchStrings": ["ARG LLAMA_VERSION=(?<currentValue>b\\d+)"],
-      "depNameTemplate": "ggerganov/llama.cpp",
+      "matchStrings": ["ARG LLAMA_VERSION=(?<currentValue>v[\\d.]+)"],
+      "depNameTemplate": "ggml-org/llama.cpp",
       "datasourceTemplate": "github-releases"
     },
     {
@@ -14,6 +14,13 @@
       "fileMatch": ["^Dockerfile$"],
       "matchStrings": ["ARG LS_VERSION=(?<currentValue>v\\d+)"],
       "depNameTemplate": "mostlygeek/llama-swap",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "fileMatch": ["^Dockerfile$"],
+      "matchStrings": ["ARG CRISPASR_VERSION=(?<currentValue>v[\\d.]+)"],
+      "depNameTemplate": "CrispStrobe/CrispASR",
       "datasourceTemplate": "github-releases"
     },
     {
